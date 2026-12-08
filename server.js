@@ -1,0 +1,102 @@
+import { createServer } from 'node:http';
+import { randomUUID } from 'node:crypto';
+import { readFileSync, mkdirSync, writeFileSync, renameSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+const seed = [
+ ['banana','Nendran bananas','Produce','500 g',48,10,'🍌'],
+ ['tomato','Tomatoes','Produce','500 g',28,12,'🍅'],
+ ['carrot','Carrots','Produce','500 g',44,8,'🥕'],
+ ['onion','Red onions','Produce','1 kg',54,15,'🧅'],
+ ['milk','Whole milk','Dairy & eggs','500 ml',30,12,'🥛'],
+ ['eggs','Farm eggs','Dairy & eggs','6 pieces',48,5,'🥚'],
+ ['curd','Fresh curd','Dairy & eggs','400 g',42,0,'🥣'],
+ ['rice','Kerala matta rice','Pantry','1 kg',78,14,'🍚'],
+ ['dal','Toor dal','Pantry','500 g',92,9,'🫘'],
+ ['coconut','Coconut oil','Pantry','500 ml',165,6,'🥥'],
+ ['bread','Whole wheat bread','Bakery','400 g',49,8,'🍞'],
+ ['bun','Tea buns','Bakery','4 pieces',40,4,'🥯']
+].map(([id,name,category,unit,price,stock,icon])=>({id,name,category,unit,price,stock,icon}));
+const files = new Map([['/',['index.html','text/html']],['/style.css',['style.css','text/css']],['/app.js',['app.js','text/javascript']]]);
+function fail(status,message){throw Object.assign(new Error(message),{status});}
+async function body(req){
+ let chunks=[],size=0; for await(const c of req){size+=c.length;if(size>12000)fail(413,'Request too large.');chunks.push(c);}
+ let data;try{data=JSON.parse(Buffer.concat(chunks));}catch{fail(400,'Invalid request.');}
+ if(!data||typeof data!=='object'||Array.isArray(data))fail(400,'Invalid request.');
+ return data;
+}
+export function makeServer({file=resolve('data/demo.json')}={}){
+ let state;
+ try{state=JSON.parse(readFileSync(file,'utf8'));}catch(err){if(err.code!=='ENOENT')throw err;state={products:structuredClone(seed),orders:[]};}
+ const save=next=>{mkdirSync(dirname(file),{recursive:true});writeFileSync(file+'.tmp',JSON.stringify(next,null,2));renameSync(file+'.tmp',file);state=next;};
+ return createServer(async(req,res)=>{
+  const route=req.url?.split('?')[0], method=req.method;
+  res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Cache-Control','no-store');
+  const json=(value,status=200)=>{res.writeHead(status,{'Content-Type':'application/json; charset=utf-8'});res.end(JSON.stringify(value));};
+  try{
+   if(method==='GET'&&files.has(route)){
+    const [path,type]=files.get(route),content=readFileSync(new URL('./public/'+path,import.meta.url));
+    res.writeHead(200,{'Content-Type':type+'; charset=utf-8','Content-Security-Policy':"default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"});return res.end(content);
+   }
+   if(method==='GET'&&route==='/api/state')return json(state);
+   if(method!=='POST'||!['/api/request','/api/stock','/api/review','/api/accept','/api/pickup','/api/decline'].includes(route))fail(404,'Not found.');
+   if(req.headers['content-type']?.split(';')[0]!=='application/json')fail(415,'Send JSON.');
+   if(req.headers.origin&&req.headers.origin!=='http://'+req.headers.host)fail(403,'Open the local demo directly.');
+   const b=await body(req),next=structuredClone(state);
+   const product=id=>next.products.find(p=>p.id===id);
+   const sum=items=>items.reduce((acc,p)=>acc+p.price*p.qty,0);
+   if(route==='/api/request'){
+    const name=typeof b.name==='string'?b.name.trim():'';
+    if(!name||name.length>40||!Array.isArray(b.items)||!b.items.length||b.items.length>seed.length)fail(400,'Enter a demo name and add items.');
+    const seen=new Set();
+    const items=b.items.map(row=>{
+     const p=product(row?.id);
+     if(!p||seen.has(p.id)||!Number.isInteger(row.qty)||row.qty<1||row.qty>99)fail(400,'Invalid basket quantity.');
+     seen.add(p.id);
+     if(row.qty>p.stock)fail(409,p.name+' stock changed. Update your basket and try again.');
+     return {id:p.id,name:p.name,unit:p.unit,price:p.price,qty:row.qty};
+    });
+    const order={id:randomUUID(),number:'MD-'+String(next.orders.length+1).padStart(3,'0'),name,items,estimate:sum(items),status:'Requested',created:new Date().toISOString()};
+    next.orders.unshift(order);save(next);return json(order,201);
+   }
+   if(route==='/api/stock'){
+    const p=product(b.id);if(!p||!Number.isInteger(b.qty)||b.qty<0||b.qty>999)fail(400,'Enter an available quantity from 0 to 999.');
+    p.stock=b.qty; save(next);return json(p);
+   }
+   const o=next.orders.find(x=>x.id===b.id);if(!o)fail(404,'Request not found.');
+   if(route==='/api/review'){
+    if(o.status!=='Requested')fail(409,'This request has already been reviewed.');
+    if(!Array.isArray(b.quantities)||b.quantities.length!==o.items.length)fail(400,'Enter quantities for each item.');
+    o.confirmed=o.items.map((p,i)=>{
+     const qty=b.quantities[i];if(!Number.isInteger(qty)||qty<0||qty>p.qty)fail(400,'Confirmed quantities must be between zero and the requested quantity.');
+     if(qty>product(p.id).stock)fail(409,p.name+' does not have enough stock.');
+     return {...p,qty};
+    });
+    o.total=sum(o.confirmed);
+    if(o.total===0){o.status='Unavailable';}
+    else{
+     for(const item of o.confirmed)product(item.id).stock-=item.qty;
+     o.status=o.confirmed.some((p,i)=>p.qty!==o.items[i].qty)?'Review changes':'Ready for pickup';
+    }
+   }else if(route==='/api/accept'){
+    if(o.status!=='Review changes')fail(409,'No changes are waiting for approval.');
+    o.status='Ready for pickup';
+   }else if(route==='/api/decline'){
+    if(o.status!=='Review changes')fail(409,'No changes are waiting for approval.');
+    for(const item of o.confirmed)product(item.id).stock+=item.qty;
+    o.status='Declined';
+   }else if(route==='/api/pickup'){
+    if(o.status!=='Ready for pickup')fail(409,'This order is not ready for pickup.');
+    o.status='Collected';o.paidAtPickup=true;
+   }
+   save(next);return json(o);
+  }catch(err){
+   if(!err.status)console.error(err);
+   if(!res.headersSent)json({error:err.status?err.message:'The demo could not save the change.'},err.status||500);
+  }
+ });
+}
+if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url)){
+ const port=Number(process.env.PORT||3100);
+ makeServer().listen(port,'127.0.0.1',()=>console.log('Market Day demo: http://127.0.0.1:'+port));
+}
