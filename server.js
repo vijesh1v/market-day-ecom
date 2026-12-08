@@ -17,6 +17,9 @@ const seed = [
  ['bread','Whole wheat bread','Bakery','400 g',49,8,'🍞'],
  ['bun','Tea buns','Bakery','4 pieces',40,4,'🥯']
 ].map(([id,name,category,unit,price,stock,icon])=>({id,name,category,unit,price,stock,icon}));
+const catalogCategories={Produce:'🥕','Dairy & eggs':'🥛',Pantry:'🛒',Bakery:'🥯'};
+const moneyTotal=items=>items.reduce((sum,item)=>sum+Math.round(item.price*100)*item.qty,0)/100;
+const asText=(value,max)=>typeof value==='string'&&value.trim().length<=max?value.trim():'';
 const files = new Map([['/',['index.html','text/html']],['/style.css',['style.css','text/css']],['/app.js',['app.js','text/javascript']]]);
 function fail(status,message){throw Object.assign(new Error(message),{status});}
 async function body(req){
@@ -39,12 +42,32 @@ export function makeServer({file=resolve('data/demo.json')}={}){
     res.writeHead(200,{'Content-Type':type+'; charset=utf-8','Content-Security-Policy':"default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"});return res.end(content);
    }
    if(method==='GET'&&route==='/api/state')return json(state);
-   if(method!=='POST'||!['/api/request','/api/stock','/api/review','/api/accept','/api/pickup','/api/decline'].includes(route))fail(404,'Not found.');
+   if(method!=='POST'||!['/api/request','/api/stock','/api/review','/api/accept','/api/pickup','/api/decline','/api/product','/api/visibility'].includes(route))fail(404,'Not found.');
    if(req.headers['content-type']?.split(';')[0]!=='application/json')fail(415,'Send JSON.');
    if(req.headers.origin&&req.headers.origin!=='http://'+req.headers.host)fail(403,'Open the local demo directly.');
    const b=await body(req),next=structuredClone(state);
    const product=id=>next.products.find(p=>p.id===id);
-   const sum=items=>items.reduce((acc,p)=>acc+p.price*p.qty,0);
+   if(route==='/api/product'){
+    const name=asText(b.name,70),unit=asText(b.unit,30);
+    if(!name||!unit||typeof b.category!=='string'||!Object.hasOwn(catalogCategories,b.category))fail(400,'Enter a product name, pack size and valid category.');
+    if(typeof b.price!=='number'||!Number.isFinite(b.price)||b.price<0.01||b.price>100000||
+       Math.abs(b.price*100-Math.round(b.price*100))>0.000001)fail(400,'Enter a price from ₹0.01 to ₹1,00,000, with at most two decimals.');
+    if(b.id!==undefined&&!product(b.id))fail(404,'Product not found.');
+    const existing=b.id!==undefined?product(b.id):null;
+    const details={name,unit,category:b.category,price:Math.round(b.price*100)/100};
+    if(existing){
+     if(existing.category!==b.category)existing.icon=catalogCategories[b.category];
+     Object.assign(existing,details);save(next);return json(existing);
+    }
+    if(!Number.isInteger(b.stock)||b.stock<0||b.stock>999)fail(400,'Enter initial stock from 0 to 999.');
+    const added={...details,id:randomUUID(),stock:b.stock,icon:catalogCategories[b.category]};
+    next.products.push(added);save(next);return json(added,201);
+   }
+   if(route==='/api/visibility'){
+    const p=product(b.id);if(!p)fail(404,'Product not found.');
+    if(typeof b.hidden!=='boolean')fail(400,'Select whether the product is hidden.');
+    p.hidden=b.hidden;save(next);return json(p);
+   }
    if(route==='/api/request'){
     const name=typeof b.name==='string'?b.name.trim():'';
     if(!name||name.length>40||!Array.isArray(b.items)||!b.items.length||b.items.length>seed.length)fail(400,'Enter a demo name and add items.');
@@ -53,10 +76,12 @@ export function makeServer({file=resolve('data/demo.json')}={}){
      const p=product(row?.id);
      if(!p||seen.has(p.id)||!Number.isInteger(row.qty)||row.qty<1||row.qty>99)fail(400,'Invalid basket quantity.');
      seen.add(p.id);
+     if(p.hidden)fail(409,p.name+' is no longer listed. Remove it from your basket to continue.');
+     if(row.price!==undefined&&row.price!==p.price)fail(409,p.name+' has a new price. Review your updated basket and try again.');
      if(row.qty>p.stock)fail(409,p.name+' stock changed. Update your basket and try again.');
      return {id:p.id,name:p.name,unit:p.unit,price:p.price,qty:row.qty};
     });
-    const order={id:randomUUID(),number:'MD-'+String(next.orders.length+1).padStart(3,'0'),name,items,estimate:sum(items),status:'Requested',created:new Date().toISOString()};
+    const order={id:randomUUID(),number:'MD-'+String(next.orders.length+1).padStart(3,'0'),name,items,estimate:moneyTotal(items),status:'Requested',created:new Date().toISOString()};
     next.orders.unshift(order);save(next);return json(order,201);
    }
    if(route==='/api/stock'){
@@ -72,7 +97,7 @@ export function makeServer({file=resolve('data/demo.json')}={}){
      if(qty>product(p.id).stock)fail(409,p.name+' does not have enough stock.');
      return {...p,qty};
     });
-    o.total=sum(o.confirmed);
+    o.total=moneyTotal(o.confirmed);
     if(o.total===0){o.status='Unavailable';}
     else{
      for(const item of o.confirmed)product(item.id).stock-=item.qty;

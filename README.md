@@ -19,12 +19,19 @@ If port 3100 is used, run **$env:PORT=3101; npm.cmd start** in PowerShell and us
 
 If every requested quantity is filled, the order goes directly to Ready for pickup. If every item is unavailable, the order is marked Unavailable.
 
+## Try product management in the Shop Desk
+
+1. Open **Shop desk → Manage products**, select **Pantry**, and add **White sugar** with pack size **1 kg**, price **₹52.50**, and initial stock **7**.
+2. Open **Shop**, find White sugar and send a pickup request for one pack as **Demo Buyer**.
+3. Return to **Manage products** and edit the price to **₹60.25**. The storefront uses the new price; **My orders** still shows **₹52.50** for the original request. If the shop confirms it, the original price also applies at pickup.
+4. Select **Hide** next to the product. It disappears from **Shop** but remains in the Shop Desk and existing requests. Use **Show** to list it again. For a temporary sellout, set available stock to **0** instead.
+
 ## Files and tests
 
 - **server.js**: local Node server with order and stock rules.
 - **public/app.js**: customer and shop views, written in plain JavaScript.
 - **package.json**: sets type to module, so .js uses import/export.
-- **npm.cmd test** on PowerShell (or **npm test**) runs six automated tests.
+- **npm.cmd test** on PowerShell (or **npm test**) runs automated tests for pickup orders and product management.
 - **data/demo.json**: generated on the first change, stores local stock and sample orders. To reset, stop the server, rename that file as a backup, and restart. The browser stores only its demo order references and cart; clear site data if you also want an empty browser basket.
 
 ## Demo limits

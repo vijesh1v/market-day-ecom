@@ -65,3 +65,46 @@ test('shop can mark a request entirely unavailable without charging',async t=>{
  const rejected=await f.call('review',{id:o.id,quantities:[0]});
  assert.equal(rejected.status,'Unavailable');assert.equal(rejected.total,0);assert.equal(await f.stock('carrot'),8);
 });
+
+const sugar={name:'White sugar',unit:'1 kg',category:'Pantry',price:52.50,stock:7};
+
+test('adds a stocked product, then edits it without repricing a pending order',async t=>{
+ const f=await fixture(t);
+ const p=await f.call('product',sugar,201);
+ assert.equal(p.name,'White sugar');assert.equal(p.unit,'1 kg');assert.equal(await f.stock(p.id),7);
+ const old=await f.request([{id:p.id,qty:2,price:52.5}]);
+ assert.equal(old.estimate,105);
+ await f.call('product',{id:p.id,name:'Fine white sugar',unit:'900 g',category:'Bakery',price:60.25});
+ assert.equal(await f.stock(p.id),7);
+ const ready=await f.call('review',{id:old.id,quantities:[2]});
+ assert.equal(ready.total,105);assert.deepEqual(ready.confirmed[0],{...old.items[0],qty:2});
+ const fresh=await f.request([{id:p.id,qty:1,price:60.25}]);
+ assert.equal(fresh.estimate,60.25); assert.equal(fresh.items[0].name,'Fine white sugar');
+ assert.equal(fresh.items[0].unit,'900 g');
+});
+
+test('hidden products cannot be ordered but existing requests can still be filled',async t=>{
+ const f=await fixture(t);
+ const p=await f.call('product',sugar,201),old=await f.request([{id:p.id,qty:1}]);
+ const hidden=await f.call('visibility',{id:p.id,hidden:true});assert.equal(hidden.hidden,true);
+ await f.call('request',{name:'Demo Buyer',items:[{id:p.id,qty:1}]},409);
+ const ready=await f.call('review',{id:old.id,quantities:[1]}); assert.equal(ready.status,'Ready for pickup');
+ const reopened=await fixture(t,f.db);
+ const saved=(await (await reopened.get('/api/state')).json()).products.find(x=>x.id===p.id);
+ assert.equal(saved.hidden,true);assert.equal(saved.stock,6);
+ await f.call('visibility',{id:p.id,hidden:false});
+ assert.equal((await f.request([{id:p.id,qty:1}])).estimate,52.5);
+});
+
+test('rejects invalid product details and basket prices that changed',async t=>{
+ const f=await fixture(t);
+ await f.call('product',{...sugar,price:2.345},400);
+ await f.call('product',{...sugar,name:'  '},400);
+ await f.call('product',{...sugar,category:'Other'},400);
+ await f.call('product',{...sugar,stock:-1},400);
+ await f.call('product',{...sugar,id:'unknown'},404);
+ const p=await f.call('product',sugar,201);
+ await f.call('visibility',{id:p.id,hidden:'yes'},400);
+ const r=await f.call('request',{name:'Demo Buyer',items:[{id:p.id,qty:1,price:50}]},409);
+ assert.match(r.error,/new price/);
+});
