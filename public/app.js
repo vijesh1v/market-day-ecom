@@ -1,10 +1,12 @@
-import { categoryAdmin } from './category-ui.js';
+import { categoryAdmin, categoryOptions } from './category-ui.js';
+import { defaultIcon } from './category-icons.js';
+import { photoEditor, photoURL, preparePhoto } from './photo-ui.js';
 const main=document.querySelector('#main'),notice=document.querySelector('#notice');
 const key='market-day-buyer-v1';
 function saved(k,fallback){try{return JSON.parse(localStorage.getItem(k))??fallback;}catch{return fallback;}}
 function save(k,v){try{localStorage.setItem(k,JSON.stringify(v));}catch{}}
 let cart=saved(key+'-cart',{}), state={products:[],orders:[],categories:[],actor:null}, category='All', query='', busy=false,timer,refreshSeq=0;
-let editing=null;
+let editing=null, selectedCategoryId='', categoryQuery='';
 const categories=()=>['All',...state.categories.map(c=>c.name)];
 const price=x=>new Intl.NumberFormat('en-IN',{style:'currency',currency:'INR',minimumFractionDigits:Number.isInteger(x)?0:2,maximumFractionDigits:2}).format(x);
 const esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -28,7 +30,7 @@ function hero(kicker,title,description,short=false){
 function cards(){
  const rows=state.products.filter(p=>!p.hidden&&(category==='All'||p.category===category)&&p.name.toLowerCase().includes(query.toLowerCase().trim()));
  const art={Produce:'produce','Dairy & eggs':'dairy',Pantry:'pantry',Bakery:'bakery'};
- return rows.length?rows.map(p=>'<article class="product"><div class="art '+(art[p.category]||'produce')+'" aria-hidden="true">'+p.icon+'</div><h3>'+esc(p.name)+'</h3><small>'+esc(p.unit)+(p.stock?' · '+p.stock+' available':' · Sold out')+'</small>'+productAttributes(p)+'<div class="price">'+price(p.price)+'</div><button type="button" data-add="'+p.id+'" aria-label="Add '+esc(p.name)+'" '+((cart[p.id]||0)>=p.stock?'disabled':'')+'>'+(p.stock?'Add':'Sold out')+'</button></article>').join(''):'<p class="empty">No products match that search.</p>';
+ return rows.length?rows.map(p=>'<article class="product"><div class="art '+(art[p.category]||'produce')+'" aria-hidden="true">'+(p.photo?'<img alt="" loading="lazy" src="'+esc(photoURL(p.photo))+'">':esc(p.icon))+'</div><h3>'+esc(p.name)+'</h3><small>'+esc(p.unit)+(p.stock?' · '+p.stock+' available':' · Sold out')+'</small>'+productAttributes(p)+'<div class="price">'+price(p.price)+'</div><button type="button" data-add="'+p.id+'" aria-label="Add '+esc(p.name)+'" '+((cart[p.id]||0)>=p.stock?'disabled':'')+'>'+(p.stock?'Add':'Sold out')+'</button></article>').join(''):'<p class="empty">No products match that search.</p>';
 }
 function basket(){
  const list=Object.entries(cart).map(([id,qty])=>({p:byId(id),qty})).filter(x=>x.p&&x.qty>0);
@@ -37,9 +39,13 @@ function basket(){
  +'<div class="row total"><span>Estimated total</span><span>'+price(list.reduce((s,x)=>s+x.qty*Math.round(x.p.price*100),0)/100)+'</span></div>'
  +(isBuyer()?'<form id="request" class="stack"><button class="wide" '+(list.some(({p,qty})=>p.hidden||qty>p.stock)?'disabled':'')+'>Request pickup</button><small>Nothing is charged online. The shop checks stock first.</small></form>':'<p><a href="#customer-login">Sign in as a customer to request pickup</a></p>');
 }
+function categoryBanner(){
+ const c=findCategory(category),url=photoURL(c?.photo);
+ return url?'<div class="category-banner"><img alt="" src="'+esc(url)+'"><strong>'+esc(c.name)+'</strong></div>':'';
+}
 function renderShop(){
  main.innerHTML=hero('Neighborhood grocery · Pickup only','Your grocery list, ready for pickup.','Shop everyday essentials, then collect and pay after the store confirms your order.')
- +'<div class="layout"><section aria-label="Product catalog"><div class="catalog-top"><h2>Shop groceries</h2><input id="search" type="search" aria-label="Search groceries" placeholder="Search groceries…" value="'+esc(query)+'"></div><div class="chips">'+categories().map(c=>'<button type="button" data-category="'+esc(c)+'" aria-pressed="'+(category===c)+'">'+esc(c)+'</button>').join('')+'</div><div class="products" id="products">'+cards()+'</div></section><aside class="panel stack" aria-label="Basket"><h2>Your basket</h2>'+basket()+'</aside></div>';
+ +'<div class="layout"><section aria-label="Product catalog"><div class="catalog-top"><h2>Shop groceries</h2><input id="search" type="search" aria-label="Search groceries" placeholder="Search groceries…" value="'+esc(query)+'"></div><div class="chips">'+categories().map(c=>'<button type="button" data-category="'+esc(c)+'" aria-pressed="'+(category===c)+'">'+(c==='All'?'':'<span aria-hidden="true">'+esc(findCategory(c)?.icon??defaultIcon(c))+'</span> ')+esc(c)+'</button>').join('')+'</div>'+categoryBanner()+'<div class="products" id="products">'+cards()+'</div></section><aside class="panel stack" aria-label="Basket"><h2>Your basket</h2>'+basket()+'</aside></div>';
 }
 function lines(o){
  return o.items.map((item,i)=>{
@@ -76,16 +82,17 @@ function attributeInputs(name,product){
 function renderCatalog(){
  const product=editing?byId(editing):null;
  const choices=categories().slice(1).map(c=>'<option '+(product?.category===c?'selected':'')+'>'+esc(c)+'</option>').join('');
+ const icon=product?(findCategory(product.category)?.icon??defaultIcon(product.category)):'';
  const form='<form id="product-editor" class="stack"><h2 id="editor-title" tabindex="-1">'+(product?'Edit product':'Add a product')+'</h2>'
   +'<label for="product-name">Product name</label><input id="product-name" name="name" value="'+esc(product?.name)+'" placeholder="e.g. White sugar" maxlength="70" required>'
-  +'<label for="product-category">Category</label><select id="product-category" name="category" required><option disabled '+(!product?'selected ':'')+'value="">Choose a category</option>'+choices+'</select><div id="product-attributes" class="stack">'+attributeInputs(product?.category,product)+'</div>'
+  +'<label for="product-category">Category <span id="product-category-icon" class="category-icon" aria-hidden="true">'+esc(icon)+'</span></label><select id="product-category" name="category" required><option disabled '+(!product?'selected ':'')+'value="">Choose a category</option>'+choices+'</select><div id="product-attributes" class="stack">'+attributeInputs(product?.category,product)+'</div>'
   +'<label for="product-unit">Pack size</label><input id="product-unit" name="unit" value="'+esc(product?.unit)+'" placeholder="e.g. 1 kg" maxlength="30" required>'
   +'<label for="product-price">Price (₹)</label><input id="product-price" name="price" type="number" min="0.01" max="100000" step="0.01" value="'+esc(product?.price)+'" required>'
   +(product?'<small>To change stock, use Available stock in the Shop Desk.</small>':'<label for="product-stock">Initial stock (packs)</label><input id="product-stock" name="stock" type="number" min="0" max="999" step="1" value="0" required>')
   +'<div class="controls"><button type="submit">'+(product?'Save changes':'Add product')+'</button>'+(product?'<button type="button" class="secondary" data-cancel-edit>Cancel edit</button>':'')+'</div></form>';
  const rows=state.products.map(p=>'<article class="line row"><div><h3>'+esc(p.name)+'</h3><small>'+esc(p.category)+' · '+esc(p.unit)+' · '+price(p.price)+'</small> <span class="badge '+(p.hidden?'warn':'')+'">'+(p.hidden?'Hidden':'Listed')+'</span></div><div class="controls"><button class="secondary" data-edit-product="'+esc(p.id)+'" aria-label="Edit '+esc(p.name)+'">Edit</button><button class="secondary" data-toggle-product="'+esc(p.id)+'" aria-label="'+(p.hidden?'Show':'Hide')+' '+esc(p.name)+'">'+(p.hidden?'Show':'Hide')+'</button></div></article>').join('');
  main.innerHTML=hero('Shop desk · Catalog','Manage products','Add grocery items or update prices and pack sizes. Changes apply to future orders.',true)
- +'<p class="desk-link"><a href="#desk">Back to pickup requests and stock</a></p><div class="layout catalog-layout"><aside class="panel" aria-label="Product editor">'+form+'</aside><section class="panel" aria-label="Catalog products"><h2>Catalog products</h2><p class="muted">Hidden products stay in the Shop Desk and in existing orders.</p>'+rows+'</section></div>';
+ +'<p class="desk-link"><a href="#desk">Back to pickup requests and stock</a></p><div class="layout catalog-layout"><aside class="panel" aria-label="Product editor">'+form+(product?photoEditor('product',product,esc):'<p class="muted photo-hint">Save the product first, then use Edit to add a photo.</p>')+'</aside><section class="panel" aria-label="Catalog products"><h2>Catalog products</h2><p class="muted">Hidden products stay in the Shop Desk and in existing orders.</p>'+rows+'</section></div>';
 }
 function renderLogin(view){
  const signup=view==='sign-up',role=roles[view]||'customer';
@@ -112,7 +119,7 @@ function render(){
  }
  if(view==='catalog')return renderCatalog();
  if(view==='categories'){
-  main.innerHTML=hero('Shop desk · Catalog','Manage categories','Add categories and choose the product details each one collects.',true)+categoryAdmin(state.categories,state.products,esc);return;
+  main.innerHTML=hero('Shop desk · Catalog','Manage categories','Add categories and choose the product details each one collects.',true)+categoryAdmin(state.categories,state.products,esc,selectedCategoryId,categoryQuery);return;
  }
  if(view==='orders'){
   if(!isBuyer()){main.innerHTML=hero('Market Day · Customer','My pickup orders','Sign in as a customer to see your pickup requests.',true)+'<p><a href="#customer-login">Customer sign-in</a></p>';return;}
@@ -140,18 +147,36 @@ function repaintBasket(button){
  if(target)target.focus();else main.querySelector('#request button')?.focus();
 }
 main.addEventListener('change',e=>{
- if(e.target.id==='product-category')document.querySelector('#product-attributes').innerHTML=attributeInputs(e.target.value,editing?byId(editing):null);
+ if(e.target.id==='active-category'){
+  selectedCategoryId=e.target.value;render();document.querySelector('#active-category')?.focus();
+ }
+ if(e.target.id==='product-category'){
+  document.querySelector('#product-attributes').innerHTML=attributeInputs(e.target.value,editing?byId(editing):null);
+  document.querySelector('#product-category-icon').textContent=findCategory(e.target.value)?.icon??defaultIcon(e.target.value);
+ }
 });
 main.addEventListener('input',e=>{
+ if(e.target.id==='category-search'){
+  categoryQuery=e.target.value;
+  document.querySelector('#active-category').innerHTML=categoryOptions(state.categories,selectedCategoryId,categoryQuery,esc);
+ }
  if(e.target.id==='search'){query=e.target.value;document.querySelector('#products').innerHTML=cards();}
 
 });
 main.addEventListener('click',e=>{
  const b=e.target.closest('button');if(!b)return;
+ if(b.hasAttribute('data-photo-remove')){
+  const f=b.closest('form');
+  if(confirm('Remove this image?'))run(b,async()=>{
+   await api('image',{kind:f.dataset.photoKind,ownerId:f.dataset.photoOwner,remove:true});
+   await refresh();message('Image removed.');
+  });return;
+ }
  if(b.dataset.catRemove){
   const f=b.closest('form'),action=b.dataset.catRemove;
   if(confirm(action==='remove-field'?'Remove this field and its values from current products?':'Remove this empty category?'))run(b,async()=>{
    await api('category',{action,id:f.dataset.categoryId,fieldId:f.dataset.fieldId});
+   if(action==='remove')selectedCategoryId='';
    await refresh();message(action==='remove-field'?'Field removed.':'Category removed.');
   });return;
  }
@@ -186,8 +211,14 @@ main.addEventListener('submit',e=>{
    await api(mode,{username:fd.get('username'),password:fd.get('password'),role});
    if(mode==='signup'){location.hash='customer-login';message('Customer account created. You can sign in now.');}
    else{await refresh();location.hash=role==='customer'?'shop':'desk';message('Signed in as '+roleTitle[role]+'.');}
+  }else if(f.dataset.photoKind){
+   const data=await preparePhoto(fd.get('image'));
+   await api('image',{kind:f.dataset.photoKind,ownerId:f.dataset.photoOwner,data});
+   await refresh();message('Image saved.');
   }else if(f.dataset.categoryAction){
-   await api('category',{action:f.dataset.categoryAction,id:f.dataset.categoryId,fieldId:f.dataset.fieldId,...Object.fromEntries(fd)});
+   const saved=await api('category',{action:f.dataset.categoryAction,id:f.dataset.categoryId,fieldId:f.dataset.fieldId,...Object.fromEntries(fd)});
+   selectedCategoryId=saved.id??selectedCategoryId;
+   if(f.dataset.categoryAction==='create')categoryQuery='';
    await refresh();message('Category saved.');
   }else if(f.id==='product-editor'){
    const payload={name:fd.get('name'),category:fd.get('category'),unit:fd.get('unit'),price:Number(fd.get('price'))};

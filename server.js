@@ -4,6 +4,7 @@ import { readFileSync, mkdirSync, writeFileSync, renameSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createAuth } from './auth.js';
+import { createImageStore, MAX_IMAGE_REQUEST } from './images.js';
 import { hydrateCatalog, categoryAction, productCatalogDetails } from './catalog.js';
 const seed = [
  ['banana','Nendran bananas','Produce','500 g',48,10,'🍌'],
@@ -22,10 +23,10 @@ const seed = [
 const MAX_BASKET_LINES=100;
 const moneyTotal=items=>items.reduce((sum,item)=>sum+Math.round(item.price*100)*item.qty,0)/100;
 const asText=(value,max)=>typeof value==='string'&&value.trim().length<=max?value.trim():'';
-const files = new Map([['/',['index.html','text/html']],['/style.css',['style.css','text/css']],['/app.js',['app.js','text/javascript']],['/category-ui.js',['category-ui.js','text/javascript']]]);
+const files = new Map([['/',['index.html','text/html']],['/style.css',['style.css','text/css']],['/app.js',['app.js','text/javascript']],['/category-ui.js',['category-ui.js','text/javascript']],['/category-icons.js',['category-icons.js','text/javascript']],['/photo-ui.js',['photo-ui.js','text/javascript']]]);
 function fail(status,message){throw Object.assign(new Error(message),{status});}
-async function body(req){
- let chunks=[],size=0; for await(const c of req){size+=c.length;if(size>12000)fail(413,'Request too large.');chunks.push(c);}
+async function body(req,limit=12000){
+ let chunks=[],size=0; for await(const c of req){size+=c.length;if(size>limit)fail(413,'Request too large.');chunks.push(c);}
  let data;try{data=JSON.parse(Buffer.concat(chunks));}catch{fail(400,'Invalid request.');}
  if(!data||typeof data!=='object'||Array.isArray(data))fail(400,'Invalid request.');
  return data;
@@ -34,6 +35,8 @@ export function makeServer({file=resolve('data/demo.json')}={}){
  let state;
  try{state=JSON.parse(readFileSync(file,'utf8'));}catch(err){if(err.code!=='ENOENT')throw err;state={products:structuredClone(seed),orders:[]};}
  hydrateCatalog(state);
+ const images=createImageStore(file+'.images');
+ const discard=id=>{if(id)try{images.remove(id);}catch(e){console.error('Could not clean up an old catalog photo:',e.code??e.message);}};
  const auth=createAuth({file:file+'.users.json'});
  const save=next=>{mkdirSync(dirname(file),{recursive:true});writeFileSync(file+'.tmp',JSON.stringify(next,null,2));renameSync(file+'.tmp',file);state=next;};
  return createServer(async(req,res)=>{
@@ -47,16 +50,24 @@ export function makeServer({file=resolve('data/demo.json')}={}){
    }
    const actor=auth.current(req);
    const staff=actor?.role==='admin'||actor?.role==='employee';
+   if(method==='GET'&&route?.startsWith('/api/image/')){
+    const id=route.slice('/api/image/'.length);
+    const allowed=state.categories.some(c=>c.photo?.id===id)||state.products.some(p=>p.photo?.id===id&&(staff||!p.hidden));
+    const photo=allowed?images.read(id):null;
+    if(!photo)fail(404,'Image not found.');
+    res.writeHead(200,{'Content-Type':photo.mime,'Content-Length':photo.bytes.length,'Content-Security-Policy':"default-src 'none'"});return res.end(photo.bytes);
+   }
    if(method==='GET'&&route==='/api/state')return json({
     actor,
     categories:state.categories,
     products:staff?state.products:state.products.filter(p=>!p.hidden),
     orders:staff?state.orders:actor?state.orders.filter(o=>o.customerId===actor.id):[]
    });
-   if(method!=='POST'||!['/api/request','/api/stock','/api/review','/api/accept','/api/pickup','/api/decline','/api/product','/api/visibility','/api/category','/api/signup','/api/login','/api/logout'].includes(route))fail(404,'Not found.');
+   if(method!=='POST'||!['/api/request','/api/stock','/api/review','/api/accept','/api/pickup','/api/decline','/api/product','/api/visibility','/api/category','/api/signup','/api/login','/api/logout','/api/image'].includes(route))fail(404,'Not found.');
    if(req.headers['content-type']?.split(';')[0]!=='application/json')fail(415,'Send JSON.');
    if(req.headers.origin&&req.headers.origin!=='http://'+req.headers.host)fail(403,'Open the local demo directly.');
-   const b=await body(req);
+   if(route==='/api/image'&&actor?.role!=='admin')fail(actor?403:401,'Only an admin can manage catalog photos.');
+   const b=await body(req,route==='/api/image'?MAX_IMAGE_REQUEST:12000);
    if(route==='/api/signup'){
     await auth.register({username:b.username,password:b.password,role:'customer'});
     return json({created:true},201);
@@ -67,11 +78,28 @@ export function makeServer({file=resolve('data/demo.json')}={}){
    }
    if(route==='/api/logout'){res.setHeader('Set-Cookie',auth.logout(req));return json({loggedOut:true});}
    if(!actor)fail(401,'Sign in to continue.');
-   const adminRoutes=['/api/product','/api/visibility','/api/category'];
+   const adminRoutes=['/api/product','/api/visibility','/api/category','/api/image'];
    const customerRoutes=['/api/request','/api/accept','/api/decline'];
    if(adminRoutes.includes(route)?actor.role!=='admin':customerRoutes.includes(route)?actor.role!=='customer':!staff)fail(403,'This action is not available for your role.');
    const next=structuredClone(state);
-   if(route==='/api/category'){const result=categoryAction(next,b);save(next);return json(result);}
+   if(route==='/api/category'){
+    const previous=next.categories.find(c=>c.id===b.id)?.photo?.id;
+    const result=categoryAction(next,b);save(next);
+    if(b.action==='remove')discard(previous);
+    return json(result);
+   }
+   if(route==='/api/image'){
+    const entries=b.kind==='category'?next.categories:b.kind==='product'?next.products:null;
+    if(!entries)fail(400,'Select a product or category.');
+    const target=entries.find(entry=>entry.id===b.ownerId);
+    if(!target)fail(404,'Catalog entry not found.');
+    const previous=target.photo?.id;
+    if(b.remove===true){delete target.photo;save(next);discard(previous);return json({photo:null});}
+    const photo=images.write(b.data);
+    target.photo=photo;
+    try{save(next);}catch(e){discard(photo.id);throw e;}
+    discard(previous);return json({photo},201);
+   }
    const product=id=>next.products.find(p=>p.id===id);
    if(route==='/api/product'){
     const name=asText(b.name,70),unit=asText(b.unit,30);

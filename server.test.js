@@ -156,3 +156,34 @@ test('a 13-line basket is no longer tied to the original seed size',async t=>{
  assert.equal(req.items.length,13);
  assert.equal(req.estimate,s.products.reduce((n,p)=>n+p.price,0));
 });
+
+test('admins can set category icons and manage category and product photos',async t=>{
+ const f=await fixture(t);
+ const data='UklGRjQAAABXRUJQVlA4ICgAAABwAQCdASoQABAAAUAmJaACdAF1AAD+8FMdhhME6/+Ur/43f7st4AAA';
+ const c=await f.call('category',{action:'create',name:'Beverages'});
+ const updated=await f.call('category',{action:'set-icon',id:c.id,icon:'☕'});
+ assert.equal(updated.icon,'☕');
+ await f.call('category',{action:'set-icon',id:c.id,icon:'not-an-icon'},400);
+ const request={kind:'category',ownerId:c.id,data};
+ assert.equal((await f.post('image',request,'employee')).status,403);
+ assert.equal((await f.raw('image',request)).status,401);
+ await f.call('image',{...request,data:'aW52YWxpZA=='},400);
+ const first=(await f.call('image',request,201)).photo;
+ const getImage=(id,role='guest')=>f.get('/api/image/'+id,role);
+ const img=await getImage(first.id);
+ assert.equal(img.status,200);
+ assert.equal(img.headers.get('content-type'),'image/webp');
+ assert.deepEqual(Buffer.from(await img.arrayBuffer()),Buffer.from(data,'base64'));
+ const second=(await f.call('image',request,201)).photo;
+ assert.notEqual(first.id,second.id);
+ assert.equal((await getImage(first.id)).status,404);
+ await f.call('category',{action:'remove',id:c.id});
+ assert.equal((await getImage(second.id)).status,404);
+
+ const p=(await f.call('image',{kind:'product',ownerId:'rice',data},201)).photo;
+ await f.call('visibility',{id:'rice',hidden:true});
+ assert.equal((await getImage(p.id)).status,404);
+ assert.equal((await getImage(p.id,'admin')).status,200);
+ await f.call('image',{kind:'product',ownerId:'rice',remove:true});
+ assert.equal((await getImage(p.id,'admin')).status,404);
+});

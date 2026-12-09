@@ -1,3 +1,4 @@
+import { icons, defaultIcon } from './public/category-icons.js';
 import { createHash, randomUUID } from 'node:crypto';
 
 const defaults = new Map([
@@ -28,6 +29,7 @@ export function hydrateCatalog(state) {
     state.categories = [...names].filter(name => typeof name === 'string' && name.trim())
       .map(name => ({ id: legacyId(name), name, fields: [] }));
   }
+  for (const c of state.categories) c.icon ??= defaultIcon(c.name);
   for (const product of state.products) {
     if (!isRecord(product.attributes)) product.attributes = {};
   }
@@ -37,11 +39,16 @@ export function hydrateCatalog(state) {
 export function categoryAction(state, body) {
   if (!isRecord(body)) invalid(400, 'Enter a category action.');
   const { action } = body;
-  if (!['create', 'update', 'remove', 'add-field', 'update-field', 'remove-field'].includes(action)) {
+  if (!['create', 'update', 'remove', 'add-field', 'update-field', 'remove-field', 'set-icon'].includes(action)) {
     invalid(400, 'Invalid category action.');
   }
   const category = state.categories.find(c => c.id === body.id);
   if (action !== 'create' && !category) invalid(404, 'Category not found.');
+  if (action === 'set-icon') {
+    if (!icons.some(([value]) => value === body.icon)) invalid(400, 'Choose a category icon from the list.');
+    category.icon = body.icon;
+    return category;
+  }
   if (action === 'create' || action === 'update') {
     const name = label(body.name, 60, 'category name');
     if (normalize(name) === 'all') invalid(400, 'Choose a name other than All, which is used by the storefront filter.');
@@ -49,7 +56,7 @@ export function categoryAction(state, body) {
       invalid(409, 'A category with that name already exists.');
     }
     if (action === 'create') {
-      const added = { id: randomUUID(), name, fields: [] };
+      const added = { id: randomUUID(), name, fields: [], icon: defaultIcon(name) };
       state.categories.push(added);
       return added;
     }
