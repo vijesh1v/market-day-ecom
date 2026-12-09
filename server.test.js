@@ -5,6 +5,8 @@ import { once } from 'node:events';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { makeServer } from './server.js';
+import { createAuth } from './auth.js';
+const password='fictional-test-passphrase';
 async function fixture(t,file){
  const dir=file?null:await mkdtemp(join(tmpdir(),'market-day-test-'));
  if(dir)t.after(()=>rm(dir,{recursive:true,force:true}));
@@ -12,12 +14,21 @@ async function fixture(t,file){
  server.listen(0,'127.0.0.1');await once(server,'listening');
  t.after(()=>{server.closeAllConnections();return new Promise(r=>server.close(r));});
  const base='http://127.0.0.1:'+server.address().port;
- const get=path=>fetch(base+path);
- const post=(path,data)=>fetch(base+'/api/'+path,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(data)});
+ const auth=createAuth({file:db+'.users.json'});
+ if(!file)for(const role of ['admin','employee','customer'])await auth.register({username:'test-'+role,password,role});
+ const roles={};
+ const get=(path,role='admin')=>fetch(base+path,{headers:roles[role]?{cookie:roles[role]}:{}});
+ const raw=(path,data,cookie)=>fetch(base+'/api/'+path,{method:'POST',headers:{'content-type':'application/json',...(cookie?{cookie}:{})},body:JSON.stringify(data)});
+ const login=async(username,role)=>{
+  const r=await raw('login',{username,password,role});assert.equal(r.status,200);
+  return r.headers.get('set-cookie').split(';')[0];
+ };
+ for(const role of ['admin','employee','customer'])roles[role]=await login('test-'+role,role);
+ const post=(path,data,role=['request','accept','decline'].includes(path)?'customer':'admin')=>raw(path,data,roles[role]);
  const call=async(path,data,status=200)=>{const r=await post(path,data);assert.equal(r.status,status);return r.json();};
  const request=(items,name='Demo Buyer')=>call('request',{name,items},201);
  const stock=async id=>(await (await get('/api/state')).json()).products.find(p=>p.id===id).stock;
- return {db,get,post,call,request,stock};
+ return {db,get,post,call,request,stock,raw,login};
 }
 test('serves the storefront, styling and the JavaScript module',async t=>{
  const f=await fixture(t),r=await f.get('/');
@@ -107,4 +118,41 @@ test('rejects invalid product details and basket prices that changed',async t=>{
  await f.call('visibility',{id:p.id,hidden:'yes'},400);
  const r=await f.call('request',{name:'Demo Buyer',items:[{id:p.id,qty:1,price:50}]},409);
  assert.match(r.error,/new price/);
+});
+
+test('category and employee actions enforce roles and customers see only their own orders',async t=>{
+ const f=await fixture(t);
+ const guest=await f.raw('category',{action:'create',name:'Beverages'});
+ assert.equal(guest.status,401);
+ assert.equal((await f.post('category',{action:'create',name:'Beverages'},'employee')).status,403);
+ assert.equal((await f.post('stock',{id:'rice',qty:1},'customer')).status,403);
+ assert.equal((await f.post('product',sugar,'employee')).status,403);
+ assert.equal((await f.raw('login',{username:'test-admin',password,role:'employee'})).status,401);
+ const c=await f.call('category',{action:'create',name:'Beverages'});
+ const withField=await f.call('category',{action:'add-field',id:c.id,label:'Brand',type:'text'});
+ const field=withField.fields[0];
+ const tea=await f.call('product',{name:'Black tea',category:'Beverages',unit:'250 g',price:99,stock:10,attributes:{[field.id]:'Demo Tea'}},201);
+ const response=await f.raw('signup',{username:'other-buyer',password,role:'admin'});
+ assert.equal(response.status,201);
+ assert.equal((await f.raw('login',{username:'other-buyer',password,role:'admin'})).status,401);
+ const other=await f.login('other-buyer','customer');
+ const first=await f.request([{id:tea.id,qty:2},{id:'rice',qty:1}]);
+ assert.equal((await f.post('review',{id:first.id,quantities:[3,1]},'employee')).status,400);
+ assert.equal((await f.raw('accept',{id:first.id},other)).status,404);
+ const mine=await (await f.get('/api/state','customer')).json();
+ const publicState=await (await f.get('/api/state','guest')).json();
+ assert.equal(mine.orders[0].id,first.id);assert.deepEqual(publicState.orders,[]);
+ assert.equal(publicState.products.find(p=>p.id===tea.id).attributes[field.id],'Demo Tea');
+ const ready=await f.post('review',{id:first.id,quantities:[2,1]},'employee');
+ assert.equal((await ready.json()).status,'Ready for pickup');
+});
+
+test('a 13-line basket is no longer tied to the original seed size',async t=>{
+ const f=await fixture(t);
+ await f.call('stock',{id:'curd',qty:1});
+ await f.call('product',sugar,201);
+ const s=await (await f.get('/api/state','customer')).json();
+ const req=await f.request(s.products.map(p=>({id:p.id,qty:1,price:p.price})));
+ assert.equal(req.items.length,13);
+ assert.equal(req.estimate,s.products.reduce((n,p)=>n+p.price,0));
 });

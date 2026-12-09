@@ -1,39 +1,40 @@
-# Market Day | Local grocery pickup demo
+# Market Day | Grocery pickup demo
 
-A separate one-shop prototype for grocery pickup. It is not part of Malabar Coirs. Products, quantities and prices are sample data.
+One shop, local sample data. Products, quantities and prices are fictional.
 
-## Run it in Windows / Antigravity
+## Update and start in Windows / Antigravity
 
-1. Extract the ZIP. Open the extracted **market-day-demo** folder in Antigravity (the folder containing package.json).
-2. Open a terminal in that folder. Run **npm.cmd start** in PowerShell. Node.js 20+ is required. There's nothing to install. On other shells, **npm start** also works.
-3. Open **http://127.0.0.1:3100**. Keep the terminal open. Stop the server with Ctrl+C.
+In an existing checkout, stop the server with Ctrl+C. Keep a private copy of any demo data you want to preserve.
 
-If port 3100 is used, run **$env:PORT=3101; npm.cmd start** in PowerShell and use port 3101 in the browser.
+    git fetch origin
+    git switch --track origin/phase3-categories-and-logins
 
-## Try the stock-change flow
+If the local branch already exists, use:
 
-1. In **Shop**, add one Whole wheat bread and one Whole milk. Use **Demo Buyer** as the name and select **Request pickup**.
-2. Open **Shop desk**. In Available stock, set Whole wheat bread to 0 and select its Save button. The request now pre-fills 0 bread and 1 milk. Select **Confirm quantities and total**.
-3. Open **My orders** in the same browser. The revised total is ₹30. Choose **Accept changes** or **Decline**. Declining releases the stock held for the revised request.
-4. If you accepted, return to **Shop desk** and select **Mark collected and paid** to simulate the in-person handover. **My orders** now shows Collected.
+    git switch phase3-categories-and-logins
+    git pull --ff-only
 
-If every requested quantity is filled, the order goes directly to Ready for pickup. If every item is unavailable, the order is marked Unavailable.
+Node.js 20+ is required. No dependencies to install. In a terminal at the project root, create one local account for each staff role:
 
-## Try product management in the Shop Desk
+    node create-staff.js admin demo-admin
+    node create-staff.js employee demo-employee
 
-1. Open **Shop desk → Manage products**, select **Pantry**, and add **White sugar** with pack size **1 kg**, price **₹52.50**, and initial stock **7**.
-2. Open **Shop**, find White sugar and send a pickup request for one pack as **Demo Buyer**.
-3. Return to **Manage products** and edit the price to **₹60.25**. The storefront uses the new price; **My orders** still shows **₹52.50** for the original request. If the shop confirms it, the original price also applies at pickup.
-4. Select **Hide** next to the product. It disappears from **Shop** but remains in the Shop Desk and existing requests. Use **Show** to list it again. For a temporary sellout, set available stock to **0** instead.
+Choose and confirm a different demo password of at least 12 characters for each. Typing is hidden. These commands are a one-time setup; do not reuse passwords or enter them in command arguments. If your terminal does not support hidden input, use an interactive Windows Terminal or PowerShell window.
 
-## Files and tests
+    npm.cmd start
 
-- **server.js**: local Node server with order and stock rules.
-- **public/app.js**: customer and shop views, written in plain JavaScript.
-- **package.json**: sets type to module, so .js uses import/export.
-- **npm.cmd test** on PowerShell (or **npm test**) runs automated tests for pickup orders and product management.
-- **data/demo.json**: generated on the first change, stores local stock and sample orders. To reset, stop the server, rename that file as a backup, and restart. The browser stores only its demo order references and cart; clear site data if you also want an empty browser basket.
+Open **http://127.0.0.1:3100**. macOS/Linux can use **npm start**. If port 3100 is occupied in PowerShell, run **$env:PORT=3101; npm.cmd start** instead and use port 3101.
 
-## Demo limits
+## Sign in and verify
 
-For local testing only: no shop or buyer authentication, no real payments, no messages, no delivery, and no public hosting. Both views intentionally share the same local demo server. Do not enter payment information or real customer details or expose this server to the internet. A real pilot needs separate authenticated roles, private order access and order notifications.
+- **Admin:** Shop Desk → Admin sign-in. Add a category like Beverages in Manage categories. Add optional text or number fields, such as Brand or Caffeine (mg). In Manage products, select Beverages and fill the custom fields. Rename/edit as needed; deleting a field removes its current catalog values. Move all products out before deleting a category.
+- **Employee:** Shop Desk → Employee sign-in. Handle pickup requests, adjust inventory, and record collection. Employees cannot manage products or categories.
+- **Customer:** Customer sign-in → Create a customer account. Select products, request pickup, and see only your own orders. You may need to sign out to switch roles in the same browser; a separate browser profile works too.
+
+To simulate a stock change, place an order for bread and milk as a customer. As an employee, set bread stock to zero, confirm quantities, and return as the customer to accept the revised total. The employee can then mark it collected and paid. Prices already recorded in orders are unchanged by edits in the catalog.
+
+## Local storage and tests
+
+Run **npm.cmd test** (or **npm test**) for the automated tests. Products and pickup requests are in **data/demo.json**. Hashed local credentials are in **data/demo.json.users.json**. Neither belongs in GitHub. Existing sample products and orders are retained; old orders made without an account appear only to staff. New customer orders have a verified account association within the demo. Sessions expire after eight hours or when the server restarts.
+
+Only run on your own computer with sample data. No email verification, real payments, delivery, public hosting or messaging. No production deployment is implied; review access, persistence, recovery and hosting security before handling real customer records.

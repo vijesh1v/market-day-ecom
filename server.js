@@ -3,6 +3,8 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync, mkdirSync, writeFileSync, renameSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createAuth } from './auth.js';
+import { hydrateCatalog, categoryAction, productCatalogDetails } from './catalog.js';
 const seed = [
  ['banana','Nendran bananas','Produce','500 g',48,10,'🍌'],
  ['tomato','Tomatoes','Produce','500 g',28,12,'🍅'],
@@ -17,10 +19,10 @@ const seed = [
  ['bread','Whole wheat bread','Bakery','400 g',49,8,'🍞'],
  ['bun','Tea buns','Bakery','4 pieces',40,4,'🥯']
 ].map(([id,name,category,unit,price,stock,icon])=>({id,name,category,unit,price,stock,icon}));
-const catalogCategories={Produce:'🥕','Dairy & eggs':'🥛',Pantry:'🛒',Bakery:'🥯'};
+const MAX_BASKET_LINES=100;
 const moneyTotal=items=>items.reduce((sum,item)=>sum+Math.round(item.price*100)*item.qty,0)/100;
 const asText=(value,max)=>typeof value==='string'&&value.trim().length<=max?value.trim():'';
-const files = new Map([['/',['index.html','text/html']],['/style.css',['style.css','text/css']],['/app.js',['app.js','text/javascript']]]);
+const files = new Map([['/',['index.html','text/html']],['/style.css',['style.css','text/css']],['/app.js',['app.js','text/javascript']],['/category-ui.js',['category-ui.js','text/javascript']]]);
 function fail(status,message){throw Object.assign(new Error(message),{status});}
 async function body(req){
  let chunks=[],size=0; for await(const c of req){size+=c.length;if(size>12000)fail(413,'Request too large.');chunks.push(c);}
@@ -31,6 +33,8 @@ async function body(req){
 export function makeServer({file=resolve('data/demo.json')}={}){
  let state;
  try{state=JSON.parse(readFileSync(file,'utf8'));}catch(err){if(err.code!=='ENOENT')throw err;state={products:structuredClone(seed),orders:[]};}
+ hydrateCatalog(state);
+ const auth=createAuth({file:file+'.users.json'});
  const save=next=>{mkdirSync(dirname(file),{recursive:true});writeFileSync(file+'.tmp',JSON.stringify(next,null,2));renameSync(file+'.tmp',file);state=next;};
  return createServer(async(req,res)=>{
   const route=req.url?.split('?')[0], method=req.method;
@@ -41,26 +45,48 @@ export function makeServer({file=resolve('data/demo.json')}={}){
     const [path,type]=files.get(route),content=readFileSync(new URL('./public/'+path,import.meta.url));
     res.writeHead(200,{'Content-Type':type+'; charset=utf-8','Content-Security-Policy':"default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"});return res.end(content);
    }
-   if(method==='GET'&&route==='/api/state')return json(state);
-   if(method!=='POST'||!['/api/request','/api/stock','/api/review','/api/accept','/api/pickup','/api/decline','/api/product','/api/visibility'].includes(route))fail(404,'Not found.');
+   const actor=auth.current(req);
+   const staff=actor?.role==='admin'||actor?.role==='employee';
+   if(method==='GET'&&route==='/api/state')return json({
+    actor,
+    categories:state.categories,
+    products:staff?state.products:state.products.filter(p=>!p.hidden),
+    orders:staff?state.orders:actor?state.orders.filter(o=>o.customerId===actor.id):[]
+   });
+   if(method!=='POST'||!['/api/request','/api/stock','/api/review','/api/accept','/api/pickup','/api/decline','/api/product','/api/visibility','/api/category','/api/signup','/api/login','/api/logout'].includes(route))fail(404,'Not found.');
    if(req.headers['content-type']?.split(';')[0]!=='application/json')fail(415,'Send JSON.');
    if(req.headers.origin&&req.headers.origin!=='http://'+req.headers.host)fail(403,'Open the local demo directly.');
-   const b=await body(req),next=structuredClone(state);
+   const b=await body(req);
+   if(route==='/api/signup'){
+    await auth.register({username:b.username,password:b.password,role:'customer'});
+    return json({created:true},201);
+   }
+   if(route==='/api/login'){
+    const result=await auth.login({username:b.username,password:b.password,role:b.role},req);
+    res.setHeader('Set-Cookie',result.cookie);return json(result.user);
+   }
+   if(route==='/api/logout'){res.setHeader('Set-Cookie',auth.logout(req));return json({loggedOut:true});}
+   if(!actor)fail(401,'Sign in to continue.');
+   const adminRoutes=['/api/product','/api/visibility','/api/category'];
+   const customerRoutes=['/api/request','/api/accept','/api/decline'];
+   if(adminRoutes.includes(route)?actor.role!=='admin':customerRoutes.includes(route)?actor.role!=='customer':!staff)fail(403,'This action is not available for your role.');
+   const next=structuredClone(state);
+   if(route==='/api/category'){const result=categoryAction(next,b);save(next);return json(result);}
    const product=id=>next.products.find(p=>p.id===id);
    if(route==='/api/product'){
     const name=asText(b.name,70),unit=asText(b.unit,30);
-    if(!name||!unit||typeof b.category!=='string'||!Object.hasOwn(catalogCategories,b.category))fail(400,'Enter a product name, pack size and valid category.');
+    if(!name||!unit)fail(400,'Enter a product name and pack size.');
     if(typeof b.price!=='number'||!Number.isFinite(b.price)||b.price<0.01||b.price>100000||
        Math.abs(b.price*100-Math.round(b.price*100))>0.000001)fail(400,'Enter a price from ₹0.01 to ₹1,00,000, with at most two decimals.');
     if(b.id!==undefined&&!product(b.id))fail(404,'Product not found.');
     const existing=b.id!==undefined?product(b.id):null;
-    const details={name,unit,category:b.category,price:Math.round(b.price*100)/100};
+    const catalogDetails=productCatalogDetails(next,b,existing);
+    const details={name,unit,price:Math.round(b.price*100)/100,...catalogDetails};
     if(existing){
-     if(existing.category!==b.category)existing.icon=catalogCategories[b.category];
      Object.assign(existing,details);save(next);return json(existing);
     }
     if(!Number.isInteger(b.stock)||b.stock<0||b.stock>999)fail(400,'Enter initial stock from 0 to 999.');
-    const added={...details,id:randomUUID(),stock:b.stock,icon:catalogCategories[b.category]};
+    const added={...details,id:randomUUID(),stock:b.stock};
     next.products.push(added);save(next);return json(added,201);
    }
    if(route==='/api/visibility'){
@@ -69,8 +95,9 @@ export function makeServer({file=resolve('data/demo.json')}={}){
     p.hidden=b.hidden;save(next);return json(p);
    }
    if(route==='/api/request'){
-    const name=typeof b.name==='string'?b.name.trim():'';
-    if(!name||name.length>40||!Array.isArray(b.items)||!b.items.length||b.items.length>seed.length)fail(400,'Enter a demo name and add items.');
+    const name=actor.username;
+    if(!Array.isArray(b.items)||!b.items.length)fail(400,'Add items to your basket.');
+    if(b.items.length>MAX_BASKET_LINES)fail(400,'A pickup request can contain up to '+MAX_BASKET_LINES+' different items.');
     const seen=new Set();
     const items=b.items.map(row=>{
      const p=product(row?.id);
@@ -81,14 +108,14 @@ export function makeServer({file=resolve('data/demo.json')}={}){
      if(row.qty>p.stock)fail(409,p.name+' stock changed. Update your basket and try again.');
      return {id:p.id,name:p.name,unit:p.unit,price:p.price,qty:row.qty};
     });
-    const order={id:randomUUID(),number:'MD-'+String(next.orders.length+1).padStart(3,'0'),name,items,estimate:moneyTotal(items),status:'Requested',created:new Date().toISOString()};
+    const order={id:randomUUID(),number:'MD-'+String(next.orders.length+1).padStart(3,'0'),name,customerId:actor.id,items,estimate:moneyTotal(items),status:'Requested',created:new Date().toISOString()};
     next.orders.unshift(order);save(next);return json(order,201);
    }
    if(route==='/api/stock'){
     const p=product(b.id);if(!p||!Number.isInteger(b.qty)||b.qty<0||b.qty>999)fail(400,'Enter an available quantity from 0 to 999.');
     p.stock=b.qty; save(next);return json(p);
    }
-   const o=next.orders.find(x=>x.id===b.id);if(!o)fail(404,'Request not found.');
+   const o=next.orders.find(x=>x.id===b.id&&(staff||x.customerId===actor.id));if(!o)fail(404,'Request not found.');
    if(route==='/api/review'){
     if(o.status!=='Requested')fail(409,'This request has already been reviewed.');
     if(!Array.isArray(b.quantities)||b.quantities.length!==o.items.length)fail(400,'Enter quantities for each item.');
