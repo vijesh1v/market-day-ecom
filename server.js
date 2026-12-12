@@ -21,6 +21,7 @@ const seed = [
  ['bun','Tea buns','Bakery','4 pieces',40,4,'🥯']
 ].map(([id,name,category,unit,price,stock,icon])=>({id,name,category,unit,price,stock,icon}));
 const MAX_BASKET_LINES=100;
+const cancellationReasons=new Set(['Buyer requested','Not collected','Shop unable to fulfil','Other']);
 const moneyTotal=items=>items.reduce((sum,item)=>sum+Math.round(item.price*100)*item.qty,0)/100;
 const asText=(value,max)=>typeof value==='string'&&value.trim().length<=max?value.trim():'';
 const files = new Map([['/',['index.html','text/html']],['/style.css',['style.css','text/css']],['/app.js',['app.js','text/javascript']],['/category-ui.js',['category-ui.js','text/javascript']],['/category-icons.js',['category-icons.js','text/javascript']],['/photo-ui.js',['photo-ui.js','text/javascript']]]);
@@ -61,9 +62,9 @@ export function makeServer({file=resolve('data/demo.json')}={}){
     actor,
     categories:state.categories,
     products:staff?state.products:state.products.filter(p=>!p.hidden),
-    orders:staff?state.orders:actor?state.orders.filter(o=>o.customerId===actor.id):[]
+    orders:staff?state.orders:actor?state.orders.filter(o=>o.customerId===actor.id).map(({cancellation,...o})=>o):[]
    });
-   if(method!=='POST'||!['/api/request','/api/stock','/api/review','/api/accept','/api/pickup','/api/decline','/api/product','/api/visibility','/api/category','/api/signup','/api/login','/api/logout','/api/image'].includes(route))fail(404,'Not found.');
+   if(method!=='POST'||!['/api/request','/api/stock','/api/review','/api/accept','/api/pickup','/api/decline','/api/cancel','/api/product','/api/visibility','/api/category','/api/signup','/api/login','/api/logout','/api/image'].includes(route))fail(404,'Not found.');
    if(req.headers['content-type']?.split(';')[0]!=='application/json')fail(415,'Send JSON.');
    if(req.headers.origin&&req.headers.origin!=='http://'+req.headers.host)fail(403,'Open the local demo directly.');
    if(route==='/api/image'&&actor?.role!=='admin')fail(actor?403:401,'Only an admin can manage catalog photos.');
@@ -144,6 +145,9 @@ export function makeServer({file=resolve('data/demo.json')}={}){
     p.stock=b.qty; save(next);return json(p);
    }
    const o=next.orders.find(x=>x.id===b.id&&(staff||x.customerId===actor.id));if(!o)fail(404,'Request not found.');
+   const releaseReservedStock=()=>{
+    for(const item of o.confirmed)product(item.id).stock+=item.qty;
+   };
    if(route==='/api/review'){
     if(o.status!=='Requested')fail(409,'This request has already been reviewed.');
     if(!Array.isArray(b.quantities)||b.quantities.length!==o.items.length)fail(400,'Enter quantities for each item.');
@@ -163,8 +167,14 @@ export function makeServer({file=resolve('data/demo.json')}={}){
     o.status='Ready for pickup';
    }else if(route==='/api/decline'){
     if(o.status!=='Review changes')fail(409,'No changes are waiting for approval.');
-    for(const item of o.confirmed)product(item.id).stock+=item.qty;
+    releaseReservedStock();
     o.status='Declined';
+   }else if(route==='/api/cancel'){
+    if(!['Requested','Review changes','Ready for pickup'].includes(o.status))fail(409,'Only open pickup orders can be cancelled. Refresh to see the latest status.');
+    if(!cancellationReasons.has(b.reason))fail(400,'Choose a cancellation reason.');
+    if(o.status==='Review changes'||o.status==='Ready for pickup')releaseReservedStock();
+    o.status='Cancelled';
+    o.cancellation={reason:b.reason,staffId:actor.id,staffName:actor.username,at:new Date().toISOString()};
    }else if(route==='/api/pickup'){
     if(o.status!=='Ready for pickup')fail(409,'This order is not ready for pickup.');
     o.status='Collected';o.paidAtPickup=true;

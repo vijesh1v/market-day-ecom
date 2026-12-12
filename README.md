@@ -46,3 +46,13 @@ Photo files are saved locally in **data/demo.json.images/**. Keep that folder wi
 Run **npm.cmd test** (or **npm test**) for the automated tests. Products and pickup requests are in **data/demo.json**. Hashed local credentials are in **data/demo.json.users.json**. Neither belongs in GitHub. Existing sample products and orders are retained; old orders made without an account appear only to staff. New customer orders have a verified account association within the demo. Sessions expire after eight hours or when the server restarts.
 
 Only run on your own computer with sample data. No email verification, real payments, delivery, public hosting or messaging. No production deployment is implied; review access, persistence, recovery and hosting security before handling real customer records.
+
+## Cancel a pickup in Shop Desk
+
+Employees and admins can open **Cancel pickup**, choose a reason, and confirm.
+A requested order has no stock held. Cancelling an order awaiting buyer approval
+or ready for pickup puts only the confirmed quantities back into available stock.
+A cancelled order cannot be cancelled, accepted, declined or collected again.
+Collected orders remain final. The buyer sees **Cancelled** and nothing due.
+Available stock refers to packs not reserved for open orders. Stock is not
+released automatically just because a customer has not collected an order.

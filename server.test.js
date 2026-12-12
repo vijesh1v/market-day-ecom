@@ -187,3 +187,50 @@ test('admins can set category icons and manage category and product photos',asyn
  await f.call('image',{kind:'product',ownerId:'rice',remove:true});
  assert.equal((await getImage(p.id,'admin')).status,404);
 });
+
+test('employee cancellation releases revised stock exactly once through a restart',async t=>{
+ const f=await fixture(t),o=await f.request([{id:'milk',qty:3}]);const b={id:o.id,reason:'Not collected'};
+ assert.equal(await f.stock('milk'),12);
+ await f.call('review',{id:o.id,quantities:[2]});
+ assert.equal(await f.stock('milk'),10);
+ assert.equal((await f.raw('cancel',b)).status,401);
+ assert.equal((await f.post('cancel',b,'customer')).status,403);
+ assert.equal((await f.post('cancel',{id:o.id,reason:'invalid'},'employee')).status,400);
+ assert.equal(await f.stock('milk'),10);
+ const attempts=await Promise.all([f.post('cancel',b,'employee'),f.post('cancel',b,'employee')]);
+ assert.deepEqual(attempts.map(r=>r.status).sort(),[200,409]);
+ const cancelled=await attempts.find(r=>r.status===200).json();
+ assert.equal(cancelled.status,'Cancelled');
+ assert.equal(cancelled.cancellation.staffName,'test-employee');assert.equal(cancelled.cancellation.reason,'Not collected');
+ assert.equal(await f.stock('milk'),12);
+ await f.call('accept',{id:o.id},409);await f.call('decline',{id:o.id},409);await f.call('pickup',{id:o.id},409);
+ const reopened=await fixture(t,f.db);
+ await reopened.call('cancel',b,409);
+ assert.equal(await reopened.stock('milk'),12);
+ const [customer]=((await (await reopened.get('/api/state','customer')).json()).orders);
+ assert.equal(customer.status,'Cancelled');assert.equal(customer.cancellation,undefined);
+});
+
+test('cancel open requests without restocking, and ready orders without undoing stock edits',async t=>{
+ const f=await fixture(t);
+ const requested=await f.request([{id:'milk',qty:3}]);
+ assert.equal((await f.call('cancel',{id:requested.id,reason:'Buyer requested'})).status,'Cancelled');
+ assert.equal(await f.stock('milk'),12);
+ const ready=await f.request([{id:'milk',qty:3}]);
+ await f.call('review',{id:ready.id,quantities:[2]});
+ await f.call('accept',{id:ready.id});
+ await f.call('stock',{id:'milk',qty:4});
+ await f.call('cancel',{id:ready.id,reason:'Not collected'});
+ assert.equal(await f.stock('milk'),6);
+});
+
+test('collected, declined and unavailable orders are final',async t=>{
+ const f=await fixture(t);
+ for(const [qty,next,stock] of [[3,'pickup',9],[2,'decline',9],[0,null,9]]){
+  const o=await f.request([{id:'milk',qty:3}]);
+  await f.call('review',{id:o.id,quantities:[qty]});
+  if(next)await f.call(next,{id:o.id});
+  await f.call('cancel',{id:o.id,reason:'Other'},409);
+  assert.equal(await f.stock('milk'),stock);
+ }
+});

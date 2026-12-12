@@ -18,7 +18,7 @@ const isBuyer=()=>state.actor?.role==='customer';
 const roles={'admin-login':'admin','employee-login':'employee','customer-login':'customer'};
 const roleTitle={admin:'Admin',employee:'Employee',customer:'Customer'};
 const accessLinks='<div class="controls"><a href="#admin-login">Admin sign-in</a><a href="#employee-login">Employee sign-in</a><a href="#customer-login">Customer sign-in</a></div>';
-const stateClass=s=>['Requested','Review changes','Unavailable','Declined'].includes(s)?'warn':'';
+const stateClass=s=>['Requested','Review changes','Unavailable','Declined','Cancelled'].includes(s)?'warn':'';
 function message(s,error=false){clearTimeout(timer);notice.className='notice'+(error?' error':'');notice.textContent=s;timer=setTimeout(()=>{notice.className='';notice.textContent='';},5500);}
 async function api(path, payload){
  const res=await fetch('/api/'+path,payload===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
@@ -66,7 +66,12 @@ function order(o,desk=false){
  }else if(desk&&o.status==='Review changes'){
   actions='<p class="muted">Waiting for the buyer to accept the revised order.</p>';
  }
- return '<article class="order"><div class="row"><h3>'+o.number+(desk?' · '+esc(o.name):'')+'</h3><span class="badge '+stateClass(o.status)+'">'+o.status+'</span></div>'+lines(o)+'<div class="row total"><span>'+(o.total===undefined?'Estimated total':o.paidAtPickup?'Paid at pickup':'Confirmed total')+'</span><span>'+price(o.total??o.estimate)+'</span></div>'+actions+'</article>';
+ if(desk&&['Requested','Review changes','Ready for pickup'].includes(o.status)){
+  actions+='<details><summary>Cancel pickup</summary><form class="stack" data-cancel-order="'+esc(o.id)+'"><p class="muted">'+(o.status==='Requested'?'This request has no stock reserved.':'Confirmed items will go back to available stock.')+' The customer will see Cancelled.</p><label>Reason <select name="reason" required><option value="">Choose a reason</option><option>Buyer requested</option><option>Not collected</option><option>Shop unable to fulfil</option><option>Other</option></select></label><button type="submit" class="secondary">Confirm cancellation</button></form></details>';
+ }else if(o.status==='Cancelled'){
+  actions=desk&&o.cancellation?'<p class="muted">Cancelled by '+esc(o.cancellation.staffName)+' · '+esc(o.cancellation.reason)+' · '+esc(new Date(o.cancellation.at).toLocaleString('en-IN',{dateStyle:'medium',timeStyle:'short'}))+'</p>':'<p class="muted">The shop cancelled this pickup. Nothing is due.</p>';
+ }
+ return '<article class="order"><div class="row"><h3>'+o.number+(desk?' · '+esc(o.name):'')+'</h3><span class="badge '+stateClass(o.status)+'">'+o.status+'</span></div>'+lines(o)+'<div class="row total"><span>'+(o.status==='Cancelled'?'Amount due':o.total===undefined?'Estimated total':o.paidAtPickup?'Paid at pickup':'Confirmed total')+'</span><span>'+price(o.status==='Cancelled'?0:o.total??o.estimate)+'</span></div>'+actions+'</article>';
 }
 const findCategory=name=>state.categories.find(c=>c.name===name);
 function productAttributes(product){
@@ -127,7 +132,7 @@ function render(){
  }
  main.innerHTML=hero('Seller view · Demo only','Shop desk','Review pickup requests, confirm available stock, and record collection.',true)
  +(isAdmin()?'<p class="desk-link"><a href="#catalog">Manage products</a> · <a href="#categories">Manage categories</a></p>':'')+'<div class="layout"><section class="order-list" aria-label="Pickup requests"><h2>Pickup requests</h2>'+(state.orders.length?state.orders.map(o=>order(o,true)).join(''):'<p class="empty">No requests yet. Place one from the Shop tab first.</p>')
- +'</section><aside class="panel stock"><h2>Available stock</h2><p class="muted">Set an item to 0 to simulate a sellout. Confirmed quantities are reserved.</p>'
+ +'</section><aside class="panel stock"><h2>Available stock</h2><p class="muted">Enter the quantity available for new orders. Do not include packs already reserved for confirmed pickups.</p>'
  +state.products.map(p=>'<form class="row line" data-stock="'+p.id+'"><label for="stock-'+p.id+'">'+esc(p.name)+'</label><div class="controls"><input id="stock-'+p.id+'" name="stock" aria-label="'+esc(p.name)+' stock" type="number" value="'+p.stock+'" min="0" max="999" required><button class="secondary">Save</button></div></form>').join('')+'</aside></div>';
 }
 async function refresh(){
@@ -206,6 +211,11 @@ main.addEventListener('click',e=>{
 main.addEventListener('submit',e=>{
  e.preventDefault();const f=e.target,fd=new FormData(f);
  run(e.submitter,async()=>{
+  if(f.dataset.cancelOrder){
+   try{const o=await api('cancel',{id:f.dataset.cancelOrder,reason:fd.get('reason')});await refresh();message(o.number+' · '+o.status);}
+   catch(err){await refresh().catch(()=>{});throw err;}
+   return;
+  }
   if(f.id==='auth-form'){
    const {mode,role}=f.dataset;
    await api(mode,{username:fd.get('username'),password:fd.get('password'),role});
